@@ -84,7 +84,10 @@ func (a *App) Merge(ctx context.Context, repo git.Repo, o MergeOptions) (MergeRe
 
 	// Every pull request in the way must be open and ready; the forge would
 	// refuse anyway, but it says so one PR at a time and with less context.
-	prs := PRsFor(a.syncPRs(ctx, repo))
+	prs, err := a.stackPRs(ctx, repo, a.syncPRs(ctx, repo), s.Branches[:i+1])
+	if err != nil {
+		return res, err
+	}
 	for _, name := range s.Names()[:i+1] {
 		pr, ok := prs[name]
 		switch {
