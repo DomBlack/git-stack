@@ -149,7 +149,10 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	before := PRsFor(known)
+	before, err := a.stackPRs(ctx, repo, known, s.Branches)
+	if err != nil {
+		return res, err
+	}
 	for _, b := range s.Branches {
 		if mergedPR(before, b) {
 			res.Merged = append(res.Merged, b.Name)
@@ -167,7 +170,10 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 			if err != nil {
 				return res, err
 			}
-			before = PRsFor(known)
+			before, err = a.stackPRs(ctx, repo, known, s.Branches)
+			if err != nil {
+				return res, err
+			}
 		}
 	}
 	res.Stack = s.Names()
@@ -276,7 +282,10 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		a.d.Log.Warn("could not list pull requests after submit", "err", err)
 		afterPRs, _, _ = a.CachedPRs(repo)
 	}
-	after := PRsFor(afterPRs)
+	after, err := a.stackPRs(ctx, repo, afterPRs, scope)
+	if err != nil {
+		res.Notices = append(res.Notices, fmt.Sprintf("could not resolve all pull requests after submit: %v", err))
+	}
 	if a.d.Forge == nil && len(texts) > 0 {
 		res.Notices = append(res.Notices, "no forge configured; PR titles and bodies were not updated")
 	}

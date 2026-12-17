@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -89,6 +90,28 @@ func PRsFor(prs []forge.PullRequest) map[string]forge.PullRequest {
 		}
 	}
 	return out
+}
+
+// stackPRs fills gaps in the bounded repository snapshot with exact-head
+// lookups. A snapshot miss does not mean that an older open PR is absent.
+func (a *App) stackPRs(ctx context.Context, repo git.Repo, known []forge.PullRequest, branches []stack.Branch) (map[string]forge.PullRequest, error) {
+	prs := PRsFor(known)
+	if a.d.Forge == nil {
+		return prs, nil
+	}
+	for _, branch := range branches {
+		if pr, ok := prs[branch.Name]; ok && (pr.State == forge.StateOpen || pr.State == forge.StateDraft) {
+			continue
+		}
+		pr, found, err := a.d.Forge.OpenPRFor(ctx, repo, branch.Name)
+		if err != nil {
+			return prs, fmt.Errorf("look up open pull request for %s: %w", branch.Name, err)
+		}
+		if found {
+			prs[branch.Name] = pr
+		}
+	}
+	return prs, nil
 }
 
 // ApplyPRs decorates rows with forge state. Rows whose branch has no PR in

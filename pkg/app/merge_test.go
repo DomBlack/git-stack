@@ -10,6 +10,7 @@ import (
 
 	"github.com/DomBlack/git-stack/pkg/app"
 	"github.com/DomBlack/git-stack/pkg/forge"
+	"github.com/DomBlack/git-stack/pkg/git"
 	"github.com/DomBlack/git-stack/pkg/git/gittest"
 	"github.com/DomBlack/git-stack/pkg/stack"
 )
@@ -243,4 +244,31 @@ func TestMergeChecks(t *testing.T) {
 			t.Errorf("notices = %q", res.Notices)
 		}
 	})
+}
+
+// boundedForge simulates a PR older than the repository-wide listing window.
+type boundedForge struct{ forge.Forge }
+
+func (f boundedForge) ListPRs(ctx context.Context, repo git.Repo) ([]forge.PullRequest, error) {
+	prs, err := f.Forge.ListPRs(ctx, repo)
+	return slices.DeleteFunc(slices.Clone(prs), func(pr forge.PullRequest) bool { return pr.Head == "b" }), err
+}
+
+func TestMergeFindsOpenPRMissingFromSnapshot(t *testing.T) {
+	f := mergeFixture(t)
+	f.deps.Forge = boundedForge{f.forge}
+	res, err := f.merge(t, app.MergeOptions{NoSync: true})
+	if err != nil || branches(res) != "a,b" || res.PullRequests[1].Number != 8 {
+		t.Fatalf("merge = %+v, %v", res, err)
+	}
+}
+
+func TestSubmitPlanFindsOpenPRMissingFromSnapshot(t *testing.T) {
+	deps, sf, fg, repo, _ := submitFixture(t)
+	fg.prs = append(fg.prs, forge.PullRequest{Number: 8, Head: "b", Base: "a", State: forge.StateOpen})
+	deps.Forge = boundedForge{fg}
+	res, err := app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{DryRun: true})
+	if err != nil || len(res.PullRequests) != 2 || res.PullRequests[1].Number != 8 || res.PullRequests[1].WouldCreate || len(sf.opts) != 0 {
+		t.Fatalf("plan = %+v, %v", res, err)
+	}
 }
