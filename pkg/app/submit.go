@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -142,6 +143,12 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		return SubmitResult{}, stack.Newf(stack.KindNotInStack, "%s is not in a stack", target)
 	}
 	res := SubmitResult{DryRun: o.DryRun}
+	submitScope := func() []stack.Branch {
+		if o.Down || o.Branch != "" {
+			return s.Branches[:idx+1]
+		}
+		return s.Branches
+	}
 
 	// Existing PRs decide which branches are new, and which have merged
 	// since the last sync: the metadata only learns that from gh stack.
@@ -149,7 +156,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	before, err := a.stackPRs(ctx, repo, known, s.Branches)
+	before, err := a.stackPRs(ctx, repo, known, submitScope())
 	if err != nil {
 		return res, err
 	}
@@ -170,7 +177,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 			if err != nil {
 				return res, err
 			}
-			before, err = a.stackPRs(ctx, repo, known, s.Branches)
+			before, err = a.stackPRs(ctx, repo, known, submitScope())
 			if err != nil {
 				return res, err
 			}
@@ -178,10 +185,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	}
 	res.Stack = s.Names()
 
-	scope := s.Branches
-	if o.Down || o.Branch != "" {
-		scope = s.Branches[:idx+1]
-	}
+	scope := submitScope()
 	live := func(bs []stack.Branch) []stack.Branch {
 		return slices.DeleteFunc(slices.Clone(bs), func(b stack.Branch) bool { return mergedPR(before, b) })
 	}
@@ -329,7 +333,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		}
 	}
 	a.recreateDissolved(ctx, repo, s, dissolved, after, &res)
-	a.closePending(ctx, repo, afterPRs, &res)
+	a.closePending(ctx, repo, slices.AppendSeq(afterPRs, maps.Values(after)), &res)
 	if (len(texts) > 0 || fixed) && a.d.Forge != nil {
 		// Titles or bases changed; refresh the cache so views show them.
 		if _, err := a.RefreshPRs(ctx, repo); err != nil {

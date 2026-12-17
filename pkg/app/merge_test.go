@@ -247,16 +247,29 @@ func TestMergeChecks(t *testing.T) {
 }
 
 // boundedForge simulates a PR older than the repository-wide listing window.
-type boundedForge struct{ forge.Forge }
+type boundedForge struct {
+	forge.Forge
+	omitted int
+	openErr func(string) error
+}
 
 func (f boundedForge) ListPRs(ctx context.Context, repo git.Repo) ([]forge.PullRequest, error) {
 	prs, err := f.Forge.ListPRs(ctx, repo)
-	return slices.DeleteFunc(slices.Clone(prs), func(pr forge.PullRequest) bool { return pr.Head == "b" }), err
+	return slices.DeleteFunc(slices.Clone(prs), func(pr forge.PullRequest) bool { return pr.Number == f.omitted }), err
+}
+
+func (f boundedForge) OpenPRFor(ctx context.Context, repo git.Repo, head string) (forge.PullRequest, bool, error) {
+	if f.openErr != nil {
+		if err := f.openErr(head); err != nil {
+			return forge.PullRequest{}, false, err
+		}
+	}
+	return f.Forge.OpenPRFor(ctx, repo, head)
 }
 
 func TestMergeFindsOpenPRMissingFromSnapshot(t *testing.T) {
 	f := mergeFixture(t)
-	f.deps.Forge = boundedForge{f.forge}
+	f.deps.Forge = boundedForge{Forge: f.forge, omitted: 8}
 	res, err := f.merge(t, app.MergeOptions{NoSync: true})
 	if err != nil || branches(res) != "a,b" || res.PullRequests[1].Number != 8 {
 		t.Fatalf("merge = %+v, %v", res, err)
@@ -266,9 +279,93 @@ func TestMergeFindsOpenPRMissingFromSnapshot(t *testing.T) {
 func TestSubmitPlanFindsOpenPRMissingFromSnapshot(t *testing.T) {
 	deps, sf, fg, repo, _ := submitFixture(t)
 	fg.prs = append(fg.prs, forge.PullRequest{Number: 8, Head: "b", Base: "a", State: forge.StateOpen})
-	deps.Forge = boundedForge{fg}
+	deps.Forge = boundedForge{Forge: fg, omitted: 8}
 	res, err := app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{DryRun: true})
 	if err != nil || len(res.PullRequests) != 2 || res.PullRequests[1].Number != 8 || res.PullRequests[1].WouldCreate || len(sf.opts) != 0 {
 		t.Fatalf("plan = %+v, %v", res, err)
+	}
+}
+
+func TestMergeChecksPRStateOutsideSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   forge.State
+		omitted int
+		want    string
+	}{
+		{"older draft", forge.StateDraft, 8, "still a draft"},
+		{"no open PR", forge.StateClosed, 0, "was closed"},
+		{"older open PR beats newer closed PR", forge.StateOpen, 8, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := mergeFixture(t)
+			f.forge.prs[1].State = tc.state
+			if tc.want == "" {
+				f.forge.prs = append(f.forge.prs, forge.PullRequest{Number: 9, Head: "b", State: forge.StateClosed})
+			}
+			f.deps.Forge = boundedForge{Forge: f.forge, omitted: tc.omitted}
+			_, err := f.merge(t, app.MergeOptions{NoSync: true})
+			if tc.want == "" {
+				if err != nil || len(f.forge.merges) != 1 || f.forge.merges[0].number != 8 {
+					t.Fatalf("merge calls %v; error %v", f.forge.merges, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.forge.merges) != 0 {
+				t.Fatalf("merge calls %v; error %v", f.forge.merges, err)
+			}
+		})
+	}
+}
+
+func TestLookupFailureStopsMergeOrSubmit(t *testing.T) {
+	failure := stack.New(stack.KindAPIFailure, "lookup unavailable")
+	fail := func(string) error { return failure }
+	f := mergeFixture(t)
+	f.deps.Forge = boundedForge{Forge: f.forge, omitted: 8, openErr: fail}
+	_, err := f.merge(t, app.MergeOptions{NoSync: true})
+	if !errors.Is(err, failure) || len(f.forge.merges) != 0 {
+		t.Fatalf("merge calls %v; error %v", f.forge.merges, err)
+	}
+	deps, sf, fg, repo, _ := submitFixture(t)
+	deps.Forge = boundedForge{Forge: fg, omitted: 7, openErr: fail}
+	_, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{})
+	if !errors.Is(err, failure) || len(sf.opts) != 0 {
+		t.Fatalf("submit calls %v; error %v", sf.opts, err)
+	}
+}
+
+func TestSubmitDoesNotLookUpBranchesAboveTarget(t *testing.T) {
+	deps, _, fg, repo, _ := submitFixture(t)
+	deps.Forge = boundedForge{Forge: fg, omitted: 7}
+	_, err := app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{Branch: "a", DryRun: true})
+	if err != nil || !slices.Equal(fg.heads, []string{"a"}) {
+		t.Fatalf("exact-head lookups = %v; error = %v", fg.heads, err)
+	}
+}
+
+func TestSubmitRecoversOlderOpenPRBeforeAndAfterPush(t *testing.T) {
+	for _, failAfter := range []bool{false, true} {
+		deps, sf, fg, repo, _ := submitFixture(t)
+		deps.Forge = boundedForge{Forge: fg, omitted: 7, openErr: func(string) error {
+			if failAfter && len(sf.opts) > 0 {
+				return errors.New("lookup unavailable after push")
+			}
+			return nil
+		}}
+		// With no AI configured, a mistaken attempt to draft a title for a would fail.
+		res, err := app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{
+			UseAI: true, Texts: map[string]app.PRText{"b": {Title: "new PR"}},
+		})
+		if err != nil || len(sf.opts) != 1 || len(fg.prs) != 2 || len(res.PullRequests) != 2 {
+			t.Fatalf("submit = %+v, %v; forge PRs = %v", res, err, fg.prs)
+		}
+		if res.PullRequests[0].Number != 7 || res.PullRequests[0].Created || res.PullRequests[0].WouldCreate || res.PullRequests[0].TextUpdated || !res.PullRequests[1].Created {
+			t.Fatalf("PR results = %+v", res.PullRequests)
+		}
+		if !failAfter && !slices.Equal(fg.heads, []string{"a", "b", "a"}) {
+			t.Fatalf("exact-head lookups = %v", fg.heads)
+		}
+		if noticed := strings.Contains(strings.Join(res.Notices, "\n"), "lookup unavailable after push"); noticed != failAfter {
+			t.Fatalf("notices = %v; lookup failure = %v", res.Notices, failAfter)
+		}
 	}
 }
