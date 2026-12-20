@@ -151,7 +151,7 @@ func (a *App) restackBranches(ctx context.Context, run *restackRun, branches []s
 			return stack.Newf(stack.KindInvalidArgs, "%s no longer exists, so nothing above it can be restacked", parentName)
 		}
 		p := a.planMoves(ctx, planInput{
-			repo: run.repo, stackName: run.stackName, branches: branches,
+			repo: run.repo, stackName: run.stackName, branches: branches, trunk: run.trunk,
 			parentName: parentName, parentTip: parentTip.Head,
 			local: local, dirty: newDirtyCache(), currentWorktree: run.repo.TopLevel,
 			strict: run.reshape != nil, command: run.command,

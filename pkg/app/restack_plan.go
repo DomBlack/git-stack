@@ -50,6 +50,7 @@ type planInput struct {
 	// branches run bottom to top; parentName/parentTip is the parent of
 	// branches[0] (a trunk, or the branch below the scope).
 	branches   []stack.Branch
+	trunk      string
 	parentName string
 	parentTip  string
 	local      map[string]git.Branch
@@ -144,6 +145,15 @@ func (a *App) planMoves(ctx context.Context, in planInput) restackPlan {
 				return p
 			}
 			from = mb
+		}
+		// A branch cut from a newer trunk than its recorded base already has
+		// the trunk commits between the two; replaying them conflicts. Only
+		// for trunk: a stacked parent or a reorder or move (strict) keeps the
+		// recorded range, which may hold commits the parent has since reverted.
+		if parentName == in.trunk && !in.strict {
+			if mb, err := a.d.Git.MergeBase(ctx, in.repo, tip, parent); err == nil && mb != from && a.isAncestor(ctx, in.repo, from, mb) {
+				from = mb
+			}
 		}
 		commits, err := a.d.Git.RevList(ctx, in.repo, from, tip)
 		if err != nil {

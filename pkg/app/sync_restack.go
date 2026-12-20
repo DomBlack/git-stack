@@ -116,7 +116,7 @@ func (a *App) syncRestack(ctx context.Context, st *syncState, res *SyncResult) (
 // planRestack computes one stack's rebases onto its trunk.
 func (a *App) planRestack(ctx context.Context, st *syncState, s *stack.Stack) stackPlan {
 	return stackPlan{stack: s, restackPlan: a.planMoves(ctx, planInput{
-		repo: st.repo, stackName: s.Bottom(), branches: s.Branches,
+		repo: st.repo, stackName: s.Bottom(), branches: s.Branches, trunk: s.Trunk,
 		parentName: s.Trunk, parentTip: st.trunkTip(s.Trunk),
 		local: st.local, dirty: st.dirty, done: st.done,
 	})}

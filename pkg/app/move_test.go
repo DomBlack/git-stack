@@ -349,3 +349,31 @@ func TestMoveOnlyStoppedByADirtyTreeCanBeContinued(t *testing.T) {
 		t.Error("b should carry its own a.txt, not a's")
 	}
 }
+
+// A move replays the branch's recorded range even when the destination
+// shares part of it: here the destination forked inside b and reverted
+// that commit, and b must keep it.
+func TestMoveKeepsTheRecordedRangeWhenTheDestinationSharesPartOfIt(t *testing.T) {
+	f := newRestackFixture(t) // main -> a -> b -> c, HEAD on c
+	gittest.Run(t, f.dir, "switch", "-q", "a")
+	gittest.Commit(t, f.dir, "x2.txt", "x2", "feat: x2")
+	fork := f.rev(t, "HEAD")
+	gittest.Run(t, f.dir, "switch", "-q", "-c", "d")
+	gittest.Run(t, f.dir, "revert", "--no-edit", "HEAD")
+	gittest.Run(t, f.dir, "switch", "-q", "b")
+	gittest.Run(t, f.dir, "rebase", "-q", fork)
+	f.fb.graph.Stacks[0].Branches[1].Head = f.rev(t, "b")
+	gittest.Run(t, f.dir, "switch", "-q", "c")
+	gittest.Run(t, f.dir, "rebase", "-q", "b")
+	f.fb.graph.Stacks[0].Branches[2] = stack.Branch{Name: "c", Head: f.rev(t, "c"), Base: f.rev(t, "b")}
+	// b's own range is a..b: x2 and b.
+	f.fb.graph.Stacks[0].ID, f.fb.graph.Stacks[0].Number = "S1", 1
+	f.fb.graph = stack.NewGraph(append(f.fb.graph.Stacks, stack.Stack{Trunk: "main", ID: "S2", Number: 2,
+		Branches: []stack.Branch{{Name: "d", Head: f.rev(t, "d"), Base: f.rev(t, "main")}}}))
+	if _, err := f.app.Move(context.Background(), f.repo, app.MoveOptions{Source: "b", Onto: "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.has(t, "b", "x2.txt") || !f.has(t, "b", "b.txt") {
+		t.Error("b should carry x2 and b on top of d")
+	}
+}
