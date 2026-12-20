@@ -32,10 +32,11 @@ for review by default; pass --draft, or set git config stack.submit.default to
 draft (or ask, to be asked each time).
 
 Unless you pass --no-edit, --ai or --no-interactive, gh stack opens its editor
-for the title and body of each new PR. --draft, --publish, --ai and the editor
-only apply to new PRs. gh stack can only submit a whole stack, so with --down
-we push those branches ourselves and have gh stack link add their PRs to the
-stack; the editor isn't available there, so new PRs take their titles from
+for the title and body of each new PR. --draft, --ai and the editor only apply
+to new PRs. Existing drafts stay drafts unless you pass --publish, which on a
+whole-stack submit also marks them ready for review. gh stack can only submit
+a whole stack, so with --down we push those branches ourselves and have gh
+stack link add their PRs to the stack; the editor isn't available there, so new PRs take their titles from
 their commits unless you pass --ai.
 
 If a PR lower in the stack has merged since you last synced, submit runs
@@ -146,7 +147,7 @@ really do want them gone.`,
 		},
 	}
 	cmd.Flags().BoolVarP(&draft, "draft", "d", false, "create new PRs as drafts")
-	cmd.Flags().BoolVarP(&publish, "publish", "p", false, "create new PRs ready for review (default; see stack.submit.default)")
+	cmd.Flags().BoolVarP(&publish, "publish", "p", false, "create new PRs ready for review (default; see stack.submit.default), and on a whole-stack submit mark existing drafts ready")
 	cmd.MarkFlagsMutuallyExclusive("draft", "publish")
 	cmd.Flags().BoolVarP(&edit, "edit", "e", false, "open gh stack's editor for new PRs (default on a terminal)")
 	cmd.Flags().BoolVarP(&noEdit, "no-edit", "n", false, "never open the editor; gh stack fills in titles from commits")

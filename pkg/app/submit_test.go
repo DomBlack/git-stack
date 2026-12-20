@@ -109,8 +109,9 @@ type recordingForge struct {
 	// closed records every ClosePR call; closeErr is what it returns.
 	closed   []closeCall
 	closeErr error
-	// heads records every OpenPRFor branch.
-	heads []string
+	// heads records every OpenPRFor branch; openErr is what it fails with.
+	heads   []string
+	openErr error
 }
 
 type closeCall struct {
@@ -137,6 +138,9 @@ func (f *recordingForge) PR(_ context.Context, _ git.Repo, n int) (forge.PullReq
 
 func (f *recordingForge) OpenPRFor(_ context.Context, _ git.Repo, branch string) (forge.PullRequest, bool, error) {
 	f.heads = append(f.heads, branch)
+	if f.openErr != nil {
+		return forge.PullRequest{}, false, f.openErr
+	}
 	pr, ok := findOpenPR(f.prs, branch)
 	return pr, ok, nil
 }
@@ -726,6 +730,22 @@ func TestSubmitLeavesExistingDraftsAlone(t *testing.T) {
 	}
 	if res.PullRequests[1].State != forge.StateOpen {
 		t.Errorf("b = %+v", res.PullRequests[1])
+	}
+
+	// If GitHub can't say whether a branch already has a PR, nothing is
+	// marked ready: the new PR stays a draft, and so does a's.
+	deps, sf, fg, repo, _ = submitFixture(t)
+	fg.prs[0].State = forge.StateDraft
+	fg.openErr = errors.New("api down")
+	res, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{NoEdit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.opts[0].Publish || len(fg.updates) != 0 || res.PullRequests[0].State != forge.StateDraft || res.PullRequests[1].State != forge.StateDraft {
+		t.Errorf("failed lookup still published: %+v %+v %+v", sf.opts, res.PullRequests, fg.updates)
+	}
+	if len(res.Notices) != 1 || !strings.Contains(res.Notices[0], "new PRs stay drafts") || !strings.Contains(res.Notices[0], "api down") {
+		t.Errorf("notices = %q", res.Notices)
 	}
 
 	// --publish is how a stack is made ready (merge says so): it still is.

@@ -535,7 +535,9 @@ leaving the branches above alone; handy for getting the bottom of a stack review
 working on the top. New PRs are ready for review by default.
 
 Unless you pass `-n` / `--no-edit`, `--ai` or `--no-interactive`, gh stack opens its editor for the
-title and body of each new PR. `--draft`, `--publish`, `--ai` and the editor only apply to new PRs.
+title and body of each new PR. `--draft`, `--ai` and the editor only apply to new PRs. Existing
+drafts stay drafts unless you pass `--publish`, which on a whole-stack submit also marks them ready
+for review.
 gh stack can only submit a whole stack, so with `--down` git-stack pushes those branches itself,
 creates their missing PRs and has `gh stack link` add them to the stack on GitHub; the editor isn't
 available there, so new PRs take their titles from their commits unless you pass `--ai`.
@@ -559,7 +561,8 @@ them gone.
 Flags:
 - `-d` / `--draft` create new PRs as drafts
 - `-p` / `--publish` create new PRs ready for review (the default; `git config stack.submit.default`
-  takes `publish`, `draft` or `ask` if you want to change it)
+  takes `publish`, `draft` or `ask` if you want to change it), and on a whole-stack submit mark
+  existing drafts ready
 - `-e` / `--edit` open the editor for new PRs (already the default on a terminal)
 - `-n` / `--no-edit` don't open the editor; titles come from the commits
 - `--ai` have Claude write the titles and descriptions for new PRs
