@@ -1042,3 +1042,73 @@ func TestRestackReplaysBranchWhoseBaseIsAboveItsParent(t *testing.T) {
 		t.Errorf("bases b=%s a=%s c=%s", f.base("b"), f.base("a"), f.base("c"))
 	}
 }
+
+// gh stack init records the local trunk as the base, so a branch cut from a
+// newer origin/main gets a base below its real fork point. Restacking it
+// must not replay the trunk commits between the two.
+func TestRestackSkipsTrunkCommitsBelowAStaleBase(t *testing.T) {
+	gittest.Isolate(t)
+	dir := gittest.InitRepo(t)
+	stale := gittest.Commit(t, dir, "shared.txt", "base", "shared")
+	gittest.Commit(t, dir, "shared.txt", "one", "main: one")
+	gittest.Run(t, dir, "switch", "-q", "-c", "f")
+	gittest.Commit(t, dir, "f.txt", "f", "feat: f")
+	gittest.Run(t, dir, "switch", "-q", "main")
+	gittest.Commit(t, dir, "shared.txt", "two", "main: two")
+	gittest.Run(t, dir, "switch", "-q", "f")
+	g := git.New(exec.New())
+	repo, err := g.Discover(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &fakeBackend{git: g, graph: stack.NewGraph([]stack.Stack{{Trunk: "main", Branches: []stack.Branch{
+		{Name: "f", Head: gittest.Run(t, dir, "rev-parse", "f"), Base: stale},
+	}}})}
+	res, err := app.New(app.Deps{Git: g, Meta: fb, Tracker: fb}).Restack(context.Background(), repo, app.RestackOptions{})
+	if err != nil {
+		t.Fatalf("restack: %v", err)
+	}
+	if !slices.Equal(moved(res), []string{"f"}) {
+		t.Errorf("moved %v", moved(res))
+	}
+	if got := gittest.Run(t, dir, "rev-list", "--count", "main..f"); got != "1" {
+		t.Errorf("f carries %s commits over main, want 1", got)
+	}
+	if got := gittest.Run(t, dir, "show", "f:shared.txt"); got != "two" {
+		t.Errorf("shared.txt = %q", got)
+	}
+}
+
+// A stacked parent that took one of the child's commits and reverted it
+// must not cost the child that commit: the child keeps its recorded range.
+func TestRestackKeepsAChildsCommitItsParentReverted(t *testing.T) {
+	gittest.Isolate(t)
+	dir := gittest.InitRepo(t)
+	gittest.Run(t, dir, "switch", "-q", "-c", "a")
+	aTip := gittest.Commit(t, dir, "a.txt", "a", "feat: a")
+	gittest.Run(t, dir, "switch", "-q", "-c", "b")
+	x := gittest.Commit(t, dir, "x.txt", "x", "feat: x")
+	gittest.Commit(t, dir, "y.txt", "y", "feat: y")
+	gittest.Run(t, dir, "switch", "-q", "a")
+	gittest.Run(t, dir, "reset", "-q", "--hard", x)
+	gittest.Run(t, dir, "revert", "--no-edit", "HEAD")
+	gittest.Run(t, dir, "switch", "-q", "b")
+	g := git.New(exec.New())
+	repo, err := g.Discover(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := func(r string) string { return gittest.Run(t, dir, "rev-parse", r) }
+	fb := &fakeBackend{git: g, graph: stack.NewGraph([]stack.Stack{{Trunk: "main", Branches: []stack.Branch{
+		{Name: "a", Head: rev("a"), Base: rev("main")},
+		{Name: "b", Head: rev("b"), Base: aTip},
+	}}})}
+	if _, err := app.New(app.Deps{Git: g, Meta: fb, Tracker: fb}).Restack(context.Background(), repo, app.RestackOptions{}); err != nil {
+		t.Fatalf("restack: %v", err)
+	}
+	for _, file := range []string{"x.txt", "y.txt"} {
+		if _, err := gittest.RunErr(t, dir, "cat-file", "-e", "b:"+file); err != nil {
+			t.Errorf("b lost %s", file)
+		}
+	}
+}
