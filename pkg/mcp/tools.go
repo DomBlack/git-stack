@@ -574,7 +574,7 @@ func (s *Server) navigate(ctx context.Context, req *mcp.CallToolRequest, in navi
 
 type submitInput struct {
 	repoArg
-	Publish      bool                  `json:"publish,omitempty" jsonschema:"create new pull requests ready for review (the default unless git config stack.submit.default says draft)"`
+	Publish      bool                  `json:"publish,omitempty" jsonschema:"create new pull requests ready for review (the default unless git config stack.submit.default says draft) and, on a whole-stack submit, mark the stack's existing drafts ready; without it existing drafts stay drafts"`
 	Draft        bool                  `json:"draft,omitempty" jsonschema:"create new pull requests as drafts"`
 	DryRun       bool                  `json:"dry_run,omitempty" jsonschema:"report what would be submitted without pushing"`
 	PullRequests map[string]app.PRText `json:"pull_requests,omitempty" jsonschema:"title and body per branch name; write these yourself for every branch that has no PR yet (see stack_view)"`
@@ -816,7 +816,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "stack_merge",
 		Title:       "Merge the stack",
-		Description: "Merge the pull requests of the current stack up to and including branch (default: the current branch) into trunk, all or nothing, then sync so merged branches are deleted and the rest restacked. Every PR in the way must be open and ready for review; publish drafts with stack_submit first. Nothing is merged while any of them has a check that failed (code checks_failing) or is still running (code checks_pending); the error's checks field lists each PR's failing and pending check names. Fix the failures and push with stack_submit, or wait and call again; pass force only with the user's say so. If the checks can't be read the merge goes ahead with a notice. method is merge, squash or rebase.",
+		Description: "Merge the pull requests of the current stack up to and including branch (default: the current branch) into trunk, all or nothing, then sync so merged branches are deleted and the rest restacked. Every PR in the way must be open and ready for review; publish drafts with stack_submit and publish: true first. Nothing is merged while any of them has a check that failed (code checks_failing) or is still running (code checks_pending); the error's checks field lists each PR's failing and pending check names. Fix the failures and push with stack_submit, or wait and call again; pass force only with the user's say so. If the checks can't be read the merge goes ahead with a notice. method is merge, squash or rebase.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolp(true), OpenWorldHint: boolp(true)},
 	}, s.merge)
 	mcp.AddTool(s.mcp, &mcp.Tool{

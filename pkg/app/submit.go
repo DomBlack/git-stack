@@ -241,6 +241,30 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	}
 
 	editor := !o.NoEdit && len(texts) == 0 && a.d.Prompter != nil && len(newBranches) > 0
+	// gh stack's --open also marks the stack's existing drafts ready, so it
+	// is only passed for --publish, which asks for that, or when there is no
+	// forge to mark the new PRs ready one by one after the submit.
+	open := !draft && (o.Publish || a.d.Forge == nil)
+	markReady := !draft && !open && !editor && !partial
+	if markReady {
+		// The PR list above may be cached or a fallback; ask GitHub, so a draft
+		// it missed isn't taken for a new PR and marked ready.
+		for i := range res.PullRequests {
+			e := &res.PullRequests[i]
+			if !e.WouldCreate {
+				continue
+			}
+			pr, has, err := a.d.Forge.OpenPRFor(ctx, repo, e.Branch)
+			if err != nil {
+				markReady = false
+				res.Notices = append(res.Notices, fmt.Sprintf("could not check %s for an existing PR, so new PRs stay drafts: %v", e.Branch, err))
+				break
+			}
+			if has {
+				e.WouldCreate, e.Number, e.URL, e.State = false, pr.Number, pr.URL, pr.State
+			}
+		}
+	}
 	if partial {
 		if editor {
 			res.Notices = append(res.Notices, "gh stack's editor only opens for a whole stack submit; new PRs take their titles from their commits")
@@ -253,7 +277,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		var out stack.SubmitResult
 		submit := func(ctx context.Context) error {
 			var err error
-			out, err = a.d.Submit.Submit(ctx, repo, stack.SubmitOptions{Publish: !draft, Interactive: editor})
+			out, err = a.d.Submit.Submit(ctx, repo, stack.SubmitOptions{Publish: open, Interactive: editor})
 			return err
 		}
 		if editor {
@@ -280,10 +304,17 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	if a.d.Forge == nil && len(texts) > 0 {
 		res.Notices = append(res.Notices, "no forge configured; PR titles and bodies were not updated")
 	}
+	promoted := false
 	for i := range res.PullRequests {
 		e := &res.PullRequests[i]
 		pr, ok := after[e.Branch]
+		if ok && e.WouldCreate && pr.State != forge.StateOpen && pr.State != forge.StateDraft {
+			ok = false // an old closed PR from the cache, not the one just created
+		}
 		if !ok {
+			if markReady && e.WouldCreate {
+				res.Notices = append(res.Notices, fmt.Sprintf("could not find the new PR for %s after the submit; it may still be a draft", e.Branch))
+			}
 			continue
 		}
 		e.Number, e.URL, e.State = pr.Number, pr.URL, pr.State
@@ -301,6 +332,19 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		}
 		e.TextUpdated = true
 	}
+	// After the texts, so the ready-for-review notification carries the real title.
+	for i := range res.PullRequests {
+		e := &res.PullRequests[i]
+		if !markReady || !e.Created || e.State != forge.StateDraft {
+			continue
+		}
+		ready := true
+		if err := a.d.Forge.UpdatePR(ctx, repo, e.Number, forge.UpdatePR{Ready: &ready}); err != nil {
+			res.Notices = append(res.Notices, fmt.Sprintf("could not mark #%d (%s) ready for review: %v", e.Number, e.Branch, err))
+		} else {
+			e.State, promoted = forge.StateOpen, true
+		}
+	}
 	fixed := a.fixBases(ctx, repo, s, after, &res)
 	if fixed {
 		// gh stack also keeps GitHub's stack object (the thing the PR page
@@ -309,7 +353,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 		// is right, run the backend once more so it gets another go; it pushes
 		// nothing new and only re-links.
 		relink := func() error {
-			_, err := a.d.Submit.Submit(ctx, repo, stack.SubmitOptions{Publish: !draft})
+			_, err := a.d.Submit.Submit(ctx, repo, stack.SubmitOptions{Publish: open})
 			return err
 		}
 		if partial {
@@ -321,7 +365,7 @@ func (a *App) submit(ctx context.Context, repo git.Repo, o SubmitOptions) (Submi
 	}
 	a.recreateDissolved(ctx, repo, s, dissolved, after, &res)
 	a.closePending(ctx, repo, afterPRs, &res)
-	if (len(texts) > 0 || fixed) && a.d.Forge != nil {
+	if (len(texts) > 0 || fixed || promoted) && a.d.Forge != nil {
 		// Titles or bases changed; refresh the cache so views show them.
 		if _, err := a.RefreshPRs(ctx, repo); err != nil {
 			a.d.Log.Debug("refresh after submit", "err", err)

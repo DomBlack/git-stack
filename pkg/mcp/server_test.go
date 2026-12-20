@@ -77,7 +77,23 @@ func (f *fakeForge) UpdatePR(_ context.Context, _ git.Repo, n int, in forge.Upda
 	if f.updates == nil {
 		f.updates = map[int]forge.UpdatePR{}
 	}
-	f.updates[n] = in
+	// Merge, so marking a PR ready after its text update keeps both.
+	cur := f.updates[n]
+	if in.Title != nil {
+		cur.Title, cur.Body = in.Title, in.Body
+	}
+	if in.Ready != nil {
+		cur.Ready = in.Ready
+		for i := range f.prs {
+			if f.prs[i].Number == n && *in.Ready {
+				f.prs[i].State = forge.StateOpen
+			}
+		}
+	}
+	if in.Base != nil {
+		cur.Base = in.Base
+	}
+	f.updates[n] = cur
 	return nil
 }
 
@@ -457,7 +473,7 @@ func TestSubmitAndSync(t *testing.T) {
 	}
 
 	h.call("stack_submit", map[string]any{"pull_requests": map[string]any{"b": map[string]any{"title": "B!", "body": "because"}}}, &sr)
-	if len(h.backend.Submits) != 1 || h.backend.Submits[0].Interactive || !h.backend.Submits[0].Publish {
+	if len(h.backend.Submits) != 1 || h.backend.Submits[0].Interactive || h.backend.Submits[0].Publish {
 		t.Errorf("submit opts = %+v", h.backend.Submits)
 	}
 	b := sr.PullRequests[1]

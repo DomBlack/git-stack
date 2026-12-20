@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DomBlack/git-stack/pkg/ai"
 	"github.com/DomBlack/git-stack/pkg/app"
@@ -23,7 +24,8 @@ import (
 )
 
 // submitFake simulates gh stack submit: every branch without a PR gets one
-// in the forge, drafts unless Publish.
+// in the forge, drafts unless Publish, and Publish (--open) also marks the
+// existing drafts ready.
 type submitFake struct {
 	forge    *recordingForge
 	graph    *stack.Graph
@@ -51,6 +53,11 @@ func (s *submitFake) Unstack(_ context.Context, _ git.Repo, number int) error {
 
 func (s *submitFake) Submit(_ context.Context, _ git.Repo, o stack.SubmitOptions) (stack.SubmitResult, error) {
 	s.opts = append(s.opts, o)
+	for i := range s.forge.prs {
+		if o.Publish && s.forge.prs[i].State == forge.StateDraft {
+			s.forge.prs[i].State = forge.StateOpen
+		}
+	}
 	for _, st := range s.graph.Stacks {
 		parent := st.Trunk
 		for _, b := range st.Branches {
@@ -102,8 +109,9 @@ type recordingForge struct {
 	// closed records every ClosePR call; closeErr is what it returns.
 	closed   []closeCall
 	closeErr error
-	// heads records every OpenPRFor branch.
-	heads []string
+	// heads records every OpenPRFor branch; openErr is what it fails with.
+	heads   []string
+	openErr error
 }
 
 type closeCall struct {
@@ -130,6 +138,9 @@ func (f *recordingForge) PR(_ context.Context, _ git.Repo, n int) (forge.PullReq
 
 func (f *recordingForge) OpenPRFor(_ context.Context, _ git.Repo, branch string) (forge.PullRequest, bool, error) {
 	f.heads = append(f.heads, branch)
+	if f.openErr != nil {
+		return forge.PullRequest{}, false, f.openErr
+	}
 	pr, ok := findOpenPR(f.prs, branch)
 	return pr, ok, nil
 }
@@ -190,6 +201,11 @@ func (f *recordingForge) UpdatePR(_ context.Context, _ git.Repo, n int, in forge
 	}
 	if in.Ready != nil {
 		cur.Ready = in.Ready
+		for i := range f.prs {
+			if f.prs[i].Number == n && *in.Ready {
+				f.prs[i].State = forge.StateOpen
+			}
+		}
 	}
 	f.updates[n] = cur
 	return nil
@@ -558,16 +574,20 @@ func TestSubmitNoEditCreatesReadyPRsAndReportsNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sf.opts) != 1 || sf.opts[0].Interactive || !sf.opts[0].Publish {
+	// New PRs are marked ready one by one; --open would publish every draft.
+	if len(sf.opts) != 1 || sf.opts[0].Interactive || sf.opts[0].Publish {
 		t.Errorf("submit opts = %+v", sf.opts)
 	}
 	b := res.PullRequests[1]
 	if !b.Created || b.Number == 0 || b.State != forge.StateOpen || b.TextUpdated {
 		t.Errorf("b = %+v", b)
 	}
+	if up := fg.updates[b.Number]; up.Ready == nil || !*up.Ready || up.Title != nil || up.Body != nil {
+		t.Errorf("b should only be marked ready: %+v", fg.updates)
+	}
 
 	// stack.submit.default draft brings drafts back.
-	deps, sf, _, repo, _ = submitFixture(t)
+	deps, sf, fg, repo, _ = submitFixture(t)
 	deps.Config.SubmitDefault = config.SubmitDraft
 	res, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{NoEdit: true})
 	if err != nil {
@@ -625,8 +645,8 @@ func TestSubmitSuppliedTextsAndDraftChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Draft || !sf.opts[0].Publish {
-		t.Errorf("prompt chose ready-for-review: %+v", res)
+	if res.Draft || sf.opts[0].Publish || res.PullRequests[1].State != forge.StateOpen {
+		t.Errorf("prompt chose ready-for-review: %+v %+v", res, sf.opts)
 	}
 	if sf.opts[0].Interactive {
 		t.Error("supplied texts must skip the editor")
@@ -650,11 +670,93 @@ func TestSubmitSuppliedTextsAndDraftChoice(t *testing.T) {
 	// The default (publish) never asks, even with a prompter around.
 	deps3, sf3, _, repo3, _ := submitFixture(t)
 	deps3.Prompter = neverPrompter{t: t}
-	if _, err := app.New(deps3).Submit(context.Background(), repo3, app.SubmitOptions{NoEdit: true}); err != nil {
+	res3, err := app.New(deps3).Submit(context.Background(), repo3, app.SubmitOptions{NoEdit: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !sf3.opts[0].Publish {
-		t.Errorf("default publish ignored: %+v", sf3.opts)
+	if sf3.opts[0].Publish || res3.PullRequests[1].State != forge.StateOpen {
+		t.Errorf("default publish ignored: %+v %+v", sf3.opts, res3.PullRequests)
+	}
+}
+
+func TestSubmitLeavesExistingDraftsAlone(t *testing.T) {
+	// a's PR is a draft and b is new: b comes out ready, a stays a draft.
+	deps, sf, fg, repo, _ := submitFixture(t)
+	fg.prs[0].State = forge.StateDraft
+	res, err := app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{NoEdit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sf.opts) != 1 || sf.opts[0].Publish {
+		t.Errorf("--open would publish #7: %+v", sf.opts)
+	}
+	if a, b := res.PullRequests[0], res.PullRequests[1]; a.State != forge.StateDraft || b.State != forge.StateOpen {
+		t.Errorf("a = %+v, b = %+v", a, b)
+	}
+	if up := fg.updates[res.PullRequests[1].Number]; up.Ready == nil || !*up.Ready {
+		t.Errorf("b not marked ready: %+v", fg.updates)
+	}
+	if _, ok := fg.updates[7]; ok {
+		t.Error("the draft must not be touched")
+	}
+
+	// Nothing new: the draft stays a draft.
+	deps, sf, fg, repo, _ = submitFixture(t)
+	fg.prs[0].State = forge.StateDraft
+	fg.prs = append(fg.prs, forge.PullRequest{Number: 8, Head: "b", Base: "a", State: forge.StateOpen, URL: "u/b"})
+	res, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.opts[0].Publish || res.PullRequests[0].State != forge.StateDraft || len(fg.updates) != 0 {
+		t.Errorf("draft published: %+v %+v %+v", sf.opts, res.PullRequests, fg.updates)
+	}
+
+	// A cached PR list that missed a's draft must not get it published.
+	deps, sf, fg, repo, _ = submitFixture(t)
+	fg.prs = nil
+	deps.Config.CacheTTL = time.Hour
+	a := app.New(deps)
+	if _, err := a.RefreshPRs(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
+	fg.prs = []forge.PullRequest{{Number: 7, Head: "a", Base: "main", State: forge.StateDraft, URL: "u/a"}}
+	res, err = a.Submit(context.Background(), repo, app.SubmitOptions{NoEdit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.opts[0].Publish || res.PullRequests[0].Created || res.PullRequests[0].State != forge.StateDraft || fg.updates[7].Ready != nil {
+		t.Errorf("cached miss published a's draft: %+v %+v", res.PullRequests, fg.updates)
+	}
+	if res.PullRequests[1].State != forge.StateOpen {
+		t.Errorf("b = %+v", res.PullRequests[1])
+	}
+
+	// If GitHub can't say whether a branch already has a PR, nothing is
+	// marked ready: the new PR stays a draft, and so does a's.
+	deps, sf, fg, repo, _ = submitFixture(t)
+	fg.prs[0].State = forge.StateDraft
+	fg.openErr = errors.New("api down")
+	res, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{NoEdit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.opts[0].Publish || len(fg.updates) != 0 || res.PullRequests[0].State != forge.StateDraft || res.PullRequests[1].State != forge.StateDraft {
+		t.Errorf("failed lookup still published: %+v %+v %+v", sf.opts, res.PullRequests, fg.updates)
+	}
+	if len(res.Notices) != 1 || !strings.Contains(res.Notices[0], "new PRs stay drafts") || !strings.Contains(res.Notices[0], "api down") {
+		t.Errorf("notices = %q", res.Notices)
+	}
+
+	// --publish is how a stack is made ready (merge says so): it still is.
+	deps, sf, fg, repo, _ = submitFixture(t)
+	fg.prs[0].State = forge.StateDraft
+	res, err = app.New(deps).Submit(context.Background(), repo, app.SubmitOptions{Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sf.opts[0].Publish || res.PullRequests[0].State != forge.StateOpen || res.PullRequests[1].State != forge.StateOpen {
+		t.Errorf("--publish: %+v %+v", sf.opts, res.PullRequests)
 	}
 }
 
