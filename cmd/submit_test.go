@@ -42,6 +42,7 @@ func TestSubmitAndSyncCommands(t *testing.T) {
 			{"number":2,"url":"u/2","state":"OPEN","isDraft":true,"headRefName":"feat-b","baseRefName":"feat-a"}]`)
 		return exec.Result{Stderr: []byte("✓ Created 2 PRs")}, nil
 	})
+	f.On("gh", "pr", "ready").Reply("")
 	f.Reset()
 	out, errOut, err = runWith(t, f, "--cwd", dir, "ss", "--no-edit")
 	if err != nil {
@@ -54,7 +55,11 @@ func TestSubmitAndSyncCommands(t *testing.T) {
 		t.Errorf("stderr = %q", errOut)
 	}
 	var submitArgs string
+	var readied []string
 	for _, c := range f.CallsTo("gh") {
+		if len(c.Args) > 2 && c.Args[0] == "pr" && c.Args[1] == "ready" {
+			readied = append(readied, c.Args[2])
+		}
 		if len(c.Args) > 1 && c.Args[1] == "submit" {
 			submitArgs = strings.Join(c.Args, " ")
 			if c.Mode != exec.Capture {
@@ -62,9 +67,10 @@ func TestSubmitAndSyncCommands(t *testing.T) {
 			}
 		}
 	}
-	// --open is gh stack's "ready for review", the default now.
-	if submitArgs != "stack submit --open --auto" {
-		t.Errorf("submit args = %q", submitArgs)
+	// gh stack's --open also publishes existing drafts, so the new PRs are
+	// marked ready one by one instead.
+	if submitArgs != "stack submit --auto" || strings.Join(readied, ",") != "1,2" {
+		t.Errorf("submit args = %q, readied %v", submitArgs, readied)
 	}
 
 	gittest.InitRemote(t, dir)
