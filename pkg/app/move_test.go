@@ -377,3 +377,29 @@ func TestMoveKeepsTheRecordedRangeWhenTheDestinationSharesPartOfIt(t *testing.T)
 		t.Error("b should carry x2 and b on top of d")
 	}
 }
+
+// The same onto trunk: a move keeps the recorded range there too, so the
+// trunk-only skip of commits the trunk already has doesn't apply to it.
+func TestMoveOntoTrunkKeepsTheRecordedRangeWhenTrunkSharesPartOfIt(t *testing.T) {
+	f := newRestackFixture(t) // main -> a -> b -> c, HEAD on c
+	gittest.Run(t, f.dir, "switch", "-q", "a")
+	gittest.Commit(t, f.dir, "x2.txt", "x2", "feat: x2")
+	fork := f.rev(t, "HEAD")
+	gittest.Run(t, f.dir, "switch", "-q", "b")
+	gittest.Run(t, f.dir, "rebase", "-q", fork)
+	f.fb.graph.Stacks[0].Branches[1].Head = f.rev(t, "b")
+	gittest.Run(t, f.dir, "switch", "-q", "c")
+	gittest.Run(t, f.dir, "rebase", "-q", "b")
+	f.fb.graph.Stacks[0].Branches[2] = stack.Branch{Name: "c", Head: f.rev(t, "c"), Base: f.rev(t, "b")}
+	// b's own range is a..b: x2 and b. main takes x2, then reverts it.
+	gittest.Run(t, f.dir, "switch", "-q", "main")
+	gittest.Run(t, f.dir, "reset", "-q", "--hard", fork)
+	gittest.Run(t, f.dir, "revert", "--no-edit", "HEAD")
+	gittest.Run(t, f.dir, "switch", "-q", "c")
+	if _, err := f.app.Move(context.Background(), f.repo, app.MoveOptions{Source: "b", Onto: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.has(t, "b", "x2.txt") || !f.has(t, "b", "b.txt") {
+		t.Error("b should carry x2 and b on top of main")
+	}
+}
